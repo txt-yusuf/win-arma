@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Threading;
 using System.Windows;
 using Forms = System.Windows.Forms;
 using WinArma.Services;
@@ -13,9 +14,26 @@ namespace WinArma
         private MainWindow? _mainWindow;
         private SettingsWindow? _settingsWindow;
 
+        // Session-local names: one launcher per signed-in user, not per machine
+        private const string SingleInstanceMutexName = @"Local\WinArma.SingleInstance";
+        private const string QuitSignalName = @"Local\WinArma.QuitSignal";
+        private static readonly TimeSpan TakeoverTimeout = TimeSpan.FromSeconds(5);
+
+        private Mutex? _singleInstanceMutex;
+        private EventWaitHandle? _quitSignal;
+        private RegisteredWaitHandle? _quitWait;
+
         protected override void OnStartup(StartupEventArgs e)
         {
             base.OnStartup(e);
+
+            // A second copy (e.g. a freshly unzipped update) must not run next to the first one:
+            // both would fight over the hotkey and the tray
+            if (!AcquireSingleInstance())
+            {
+                Shutdown();
+                return;
+            }
 
             try
             {
@@ -192,12 +210,63 @@ namespace WinArma
             _settingsWindow.Activate();
         }
 
+        /// <summary>
+        /// Takes the single-instance lock. When another copy already runs, asks it to quit and
+        /// takes over, so the most recently started version (the update) is the one that stays.
+        /// </summary>
+        private bool AcquireSingleInstance()
+        {
+            _singleInstanceMutex = new Mutex(false, SingleInstanceMutexName);
+
+            if (!TryOwnMutex(TimeSpan.Zero))
+            {
+                if (EventWaitHandle.TryOpenExisting(QuitSignalName, out var runningInstance))
+                {
+                    using (runningInstance) runningInstance.Set();
+                }
+
+                if (!TryOwnMutex(TakeoverTimeout))
+                {
+                    _singleInstanceMutex.Dispose();
+                    _singleInstanceMutex = null;
+                    return false;
+                }
+            }
+
+            _quitSignal = new EventWaitHandle(false, EventResetMode.AutoReset, QuitSignalName);
+            _quitWait = ThreadPool.RegisterWaitForSingleObject(_quitSignal,
+                (state, timedOut) => Dispatcher.BeginInvoke(new Action(Shutdown)), null, Timeout.Infinite, executeOnlyOnce: true);
+            return true;
+        }
+
+        private bool TryOwnMutex(TimeSpan timeout)
+        {
+            try
+            {
+                return _singleInstanceMutex!.WaitOne(timeout);
+            }
+            catch (AbandonedMutexException)
+            {
+                // The previous owner was killed without releasing it; the lock is ours now
+                return true;
+            }
+        }
+
         protected override void OnExit(ExitEventArgs e)
         {
             if (_notifyIcon != null)
             {
                 _notifyIcon.Visible = false;
                 _notifyIcon.Dispose();
+            }
+
+            _quitWait?.Unregister(null);
+            _quitSignal?.Dispose();
+            if (_singleInstanceMutex != null)
+            {
+                // Release only if this process owns it (a refused second copy never gets here owning it)
+                try { _singleInstanceMutex.ReleaseMutex(); } catch (ApplicationException) { }
+                _singleInstanceMutex.Dispose();
             }
 
             base.OnExit(e);
