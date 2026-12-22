@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+#### 🐛 Fixed
+- **Two copies running at once** — starting Win-Arma while another copy is running (for example a freshly unzipped update) no longer leaves both in the tray fighting over the hotkey. The newer start asks the running copy to quit and takes over, so the version you launched last is the one that stays
+
 #### ✨ Added
 - **Scoped search prefixes** — `>` system commands only (`>` alone lists them all), `?` web only, `/` files only
 - **Quick commands** — Settings → Hızlı Komutlar: a keyword opens a URL, file, folder or program (`yt`, `proje`); environment variables such as `%USERPROFILE%` work
